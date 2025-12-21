@@ -44,6 +44,8 @@ func NewMainCmd() *cobra.Command {
 	mainCmd.AddCommand(NewFundETHCmd())
 	mainCmd.AddCommand(NewLatestBlockCmd())
 	mainCmd.AddCommand(NewLoopCmd())
+	mainCmd.AddCommand(NewGenerateTxsCmd())
+	mainCmd.AddCommand(NewExportTxsCmd())
 
 	return mainCmd
 }

@@ -15,7 +15,7 @@ var (
 )
 
 func Setup() error {
-	dsn := config.String("MYSQL_DSN", "")
+	dsn := config.String("MYSQL_DSN", "root:@tcp(127.0.0.1:3306)/stress_test_db?charset=utf8mb4&parseTime=True&loc=Local")
 	if dsn == "" {
 		return ErrMysqlURLMissing
 	}

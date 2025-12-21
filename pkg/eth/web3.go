@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 	"time"
 
@@ -150,7 +151,7 @@ func (c *Web3Client) GetERC20Balance(ctx context.Context, token string, address 
 }
 
 func GetAddressFromPrivateKey(privateKey string) (string, error) {
-	privateKeyBytes := common.FromHex(privateKey)
+	privateKeyBytes := common.FromHex(normalizePrivateKey(privateKey))
 	privateKeyECDSA, err := crypto.ToECDSA(privateKeyBytes)
 	if err != nil {
 		return "", errors.Wrap(err, "failed to convert private key to ECDSA")
@@ -165,7 +166,50 @@ func GetAddressFromPrivateKey(privateKey string) (string, error) {
 	address := crypto.PubkeyToAddress(*publicKeyECDSA).Hex()
 	return address, nil
 }
+func (c *Web3Client) GetTransactionReceipt(ctx context.Context, txHash string) (*types.Receipt, error) {
+	hash := common.HexToHash(txHash)
+	return c.client.TransactionReceipt(ctx, hash)
+}
 
+func (c *Web3Client) TransferFromNativeWithNonce(ctx context.Context, to *sql.Wallet, amount *big.Int, nonce uint64) (string, error) {
+	_ = common.HexToAddress(config.MasterWalletAddress)
+	toAddress := common.HexToAddress(to.Address)
+
+	gasPrice, err := c.client.SuggestGasPrice(ctx)
+	if err != nil {
+		return "", errors.Wrap(err, "failed to get gas price")
+	}
+
+	gasPriceBuffered := new(big.Int).Mul(gasPrice, big.NewInt(200))
+	gasPriceBuffered.Div(gasPriceBuffered, big.NewInt(100))
+	gasPriceBuffered.Add(gasPriceBuffered, big.NewInt(1_000_000_000))
+
+	gasLimit := uint64(210001)
+	tx := types.NewTransaction(nonce, toAddress, amount, gasLimit, gasPriceBuffered, nil)
+
+	chainID, err := c.client.NetworkID(ctx)
+	if err != nil {
+		return "", errors.Wrap(err, "failed to get network id")
+	}
+
+	privateKeyBytes := common.FromHex(normalizePrivateKey(config.MasterWalletPrivateKey))
+	privateKey, err := crypto.ToECDSA(privateKeyBytes)
+	if err != nil {
+		return "", errors.Wrap(err, "failed to convert private key to ECDSA")
+	}
+
+	signedTx, err := types.SignTx(tx, types.NewEIP155Signer(chainID), privateKey)
+	if err != nil {
+		return "", errors.Wrap(err, "failed to sign transaction")
+	}
+
+	err = c.client.SendTransaction(ctx, signedTx)
+	if err != nil {
+		return "", errors.Wrap(err, "failed to send transaction")
+	}
+
+	return signedTx.Hash().Hex(), nil
+}
 func (c *Web3Client) TransferFromNative(ctx context.Context, to *sql.Wallet, amount *big.Int) error {
 	fromAddress := common.HexToAddress(config.MasterWalletAddress)
 	toAddress := common.HexToAddress(to.Address)
@@ -181,19 +225,19 @@ func (c *Web3Client) TransferFromNative(ctx context.Context, to *sql.Wallet, amo
 		return errors.Wrap(err, "failed to get gas price")
 	}
 
-	gasPrice = gasPrice.Add(gasPrice, big.NewInt(1000000000)) // 1 Gwei
+	gasPriceBuffered := new(big.Int).Mul(gasPrice, big.NewInt(200))
+	gasPriceBuffered.Div(gasPriceBuffered, big.NewInt(100))
+	gasPriceBuffered.Add(gasPriceBuffered, big.NewInt(1_000_000_000))
 
-	gasLimit := uint64(210001) // in units
-
-	tx := types.NewTransaction(nonce, toAddress, amount, gasLimit, gasPrice, nil)
-
+	gasLimit := uint64(210001)
+	tx := types.NewTransaction(nonce, toAddress, amount, gasLimit, gasPriceBuffered, nil)
 	chainID, err := c.client.NetworkID(context.Background())
 	if err != nil {
 		return errors.Wrap(err, "failed to get network id")
 	}
 
 	log.Infof("private key: %s", config.MasterWalletPrivateKey)
-	privateKeyBytes := common.FromHex(config.MasterWalletPrivateKey)
+	privateKeyBytes := common.FromHex(normalizePrivateKey(config.MasterWalletPrivateKey))
 	privateKey, err := crypto.ToECDSA(privateKeyBytes)
 	if err != nil {
 		return errors.Wrap(err, "failed to convert private key to ECDSA")
@@ -216,7 +260,7 @@ func (c *Web3Client) TransferFromNative(ctx context.Context, to *sql.Wallet, amo
 		receipt, err := c.client.TransactionReceipt(ctx, signedTx.Hash())
 		if err != nil {
 			log.Errorf("failed to get transaction receipt: %v", err)
-			time.Sleep(3 * time.Second)
+			time.Sleep(13 * time.Second)
 			continue
 		}
 
@@ -225,7 +269,7 @@ func (c *Web3Client) TransferFromNative(ctx context.Context, to *sql.Wallet, amo
 		}
 
 		log.Infof("waiting for transaction to be mined......")
-		time.Sleep(3 * time.Second)
+		time.Sleep(13 * time.Second)
 	}
 
 	return nil
@@ -245,19 +289,19 @@ func (c *Web3Client) TransferETH(ctx context.Context, from *sql.Wallet, to *sql.
 	if err != nil {
 		return errors.Wrap(err, "failed to get gas price")
 	}
+	gasPriceBuffered := new(big.Int).Mul(gasPrice, big.NewInt(200))
+	gasPriceBuffered.Div(gasPriceBuffered, big.NewInt(100))
+	gasPriceBuffered.Add(gasPriceBuffered, big.NewInt(1_000_000_000))
 
-	// gasPrice = gasPrice.Add(gasPrice, big.NewInt(1000000000)) // 1 Gwei
-
-	gasLimit := uint64(210001) // in units
-
-	tx := types.NewTransaction(nonce, toAddress, amount, gasLimit, gasPrice, nil)
+	gasLimit := uint64(210001)
+	tx := types.NewTransaction(nonce, toAddress, amount, gasLimit, gasPriceBuffered, nil)
 
 	chainID, err := c.client.NetworkID(context.Background())
 	if err != nil {
 		return errors.Wrap(err, "failed to get network id")
 	}
 
-	privateKeyBytes := common.FromHex(from.PrivateKey)
+	privateKeyBytes := common.FromHex(normalizePrivateKey(from.PrivateKey))
 	privateKey, err := crypto.ToECDSA(privateKeyBytes)
 	if err != nil {
 		return errors.Wrap(err, "failed to convert private key to ECDSA")
@@ -309,7 +353,11 @@ func (c *Web3Client) TransferERC20(ctx context.Context, token string, from *sql.
 	if err != nil {
 		return errors.Wrap(err, "failed to get gas price")
 	}
+	gasPriceBuffered := new(big.Int).Mul(gasPrice, big.NewInt(200))
+	gasPriceBuffered.Div(gasPriceBuffered, big.NewInt(100))
+	gasPriceBuffered.Add(gasPriceBuffered, big.NewInt(1_000_000_000))
 
+	gasLimit := uint64(210001)
 	chainID, err := c.client.NetworkID(context.Background())
 	if err != nil {
 		return errors.Wrap(err, "failed to get network id")
@@ -331,15 +379,14 @@ func (c *Web3Client) TransferERC20(ctx context.Context, token string, from *sql.
 	data = append(data, paddedAddress...)
 	data = append(data, paddedAmount...)
 
-	privateKeyBytes := common.FromHex(from.PrivateKey)
+	privateKeyBytes := common.FromHex(normalizePrivateKey(from.PrivateKey))
 	privateKey, err := crypto.ToECDSA(privateKeyBytes)
 	if err != nil {
 		return errors.Wrap(err, "failed to convert private key to ECDSA")
 	}
 
-	value := big.NewInt(0)     // in wei (0 eth)
-	gasLimit := uint64(100000) // in units
-	tx := types.NewTransaction(nonce, tokenAddress, value, gasLimit, gasPrice, data)
+	value := big.NewInt(0) // in wei (0 eth)
+	tx := types.NewTransaction(nonce, tokenAddress, value, gasLimit, gasPriceBuffered, data)
 
 	signedTx, err := types.SignTx(tx, types.NewEIP155Signer(chainID), privateKey)
 	if err != nil {
@@ -377,4 +424,123 @@ func (c *Web3Client) TransferERC20(ctx context.Context, token string, from *sql.
 	}
 
 	return nil
+}
+
+func (c *Web3Client) GenerateSignedETHTransfer(ctx context.Context, from *sql.Wallet, to *sql.Wallet, amount *big.Int) (string, *types.Transaction, error) {
+	fromAddress := common.HexToAddress(from.Address)
+	toAddress := common.HexToAddress(to.Address)
+
+	nonce, err := c.client.PendingNonceAt(ctx, fromAddress)
+	if err != nil {
+		return "", nil, errors.Wrap(err, "failed to get nonce")
+	}
+
+	gasPrice, err := c.client.SuggestGasPrice(ctx)
+	if err != nil {
+		return "", nil, errors.Wrap(err, "failed to get gas price")
+	}
+	gasPriceBuffered := new(big.Int).Mul(gasPrice, big.NewInt(200))
+	gasPriceBuffered.Div(gasPriceBuffered, big.NewInt(100))
+	gasPriceBuffered.Add(gasPriceBuffered, big.NewInt(1_000_000_000))
+
+	gasLimit := uint64(210001)
+	tx := types.NewTransaction(nonce, toAddress, amount, gasLimit, gasPriceBuffered, nil)
+
+	chainID, err := c.client.NetworkID(context.Background())
+	if err != nil {
+		return "", nil, errors.Wrap(err, "failed to get network id")
+	}
+
+	privateKeyBytes := common.FromHex(normalizePrivateKey(from.PrivateKey))
+	privateKey, err := crypto.ToECDSA(privateKeyBytes)
+	if err != nil {
+		return "", nil, errors.Wrap(err, "failed to convert private key to ECDSA")
+	}
+
+	signedTx, err := types.SignTx(tx, types.NewEIP155Signer(chainID), privateKey)
+	if err != nil {
+		return "", nil, errors.Wrap(err, "failed to sign transaction")
+	}
+
+	bin, err := signedTx.MarshalBinary()
+	if err != nil {
+		return "", nil, errors.Wrap(err, "failed to marshal transaction")
+	}
+
+	return "0x" + common.Bytes2Hex(bin), signedTx, nil
+}
+
+func (c *Web3Client) SendRawTransaction(ctx context.Context, txHex string) error {
+	var result string
+	if err := c.client.Client().CallContext(ctx, &result, "eth_sendRawTransaction", txHex); err != nil {
+		return errors.Wrap(err, "failed to send raw transaction")
+	}
+	log.Debugf("sent raw tx %s", result)
+	return nil
+}
+
+func (c *Web3Client) PendingNonce(ctx context.Context, address string) (uint64, error) {
+	addr := common.HexToAddress(address)
+	nonce, err := c.client.PendingNonceAt(ctx, addr)
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to get pending nonce")
+	}
+	return nonce, nil
+}
+
+func (c *Web3Client) GenerateSignedETHTransferWithNonce(ctx context.Context, from *sql.Wallet, to *sql.Wallet, amount *big.Int, nonce uint64) (string, *types.Transaction, error) {
+	_ = common.HexToAddress(from.Address)
+	toAddress := common.HexToAddress(to.Address)
+
+	gasPrice, err := c.client.SuggestGasPrice(ctx)
+	if err != nil {
+		return "", nil, errors.Wrap(err, "failed to get gas price")
+	}
+
+	gasPriceBuffered := new(big.Int).Mul(gasPrice, big.NewInt(200))
+	gasPriceBuffered.Div(gasPriceBuffered, big.NewInt(100))
+	gasPriceBuffered.Add(gasPriceBuffered, big.NewInt(1_000_000_000))
+
+	gasLimit := uint64(210001)
+	tx := types.NewTransaction(nonce, toAddress, amount, gasLimit, gasPriceBuffered, nil)
+
+	chainID, err := c.client.NetworkID(context.Background())
+	if err != nil {
+		return "", nil, errors.Wrap(err, "failed to get network id")
+	}
+
+	privateKeyBytes := common.FromHex(normalizePrivateKey(from.PrivateKey))
+	privateKey, err := crypto.ToECDSA(privateKeyBytes)
+	if err != nil {
+		return "", nil, errors.Wrap(err, "failed to convert private key to ECDSA")
+	}
+
+	signedTx, err := types.SignTx(tx, types.NewEIP155Signer(chainID), privateKey)
+	if err != nil {
+		return "", nil, errors.Wrap(err, "failed to sign transaction")
+	}
+
+	bin, err := signedTx.MarshalBinary()
+	if err != nil {
+		return "", nil, errors.Wrap(err, "failed to marshal transaction")
+	}
+
+	return "0x" + common.Bytes2Hex(bin), signedTx, nil
+}
+
+func normalizePrivateKey(pk string) string {
+	// Remove 0x prefix if present
+	pk = strings.TrimPrefix(pk, "0x")
+
+	// Pad with leading zeros if too short
+	if len(pk) < 64 {
+		pk = strings.Repeat("0", 64-len(pk)) + pk
+	}
+
+	// Truncate if too long
+	if len(pk) > 64 {
+		pk = pk[len(pk)-64:]
+	}
+
+	return "0x" + pk
 }

@@ -3,7 +3,9 @@ package funding
 import (
 	"context"
 	"math/big"
+	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethernitychain/stress-test/pkg/config"
 	"github.com/ethernitychain/stress-test/pkg/eth"
 	"github.com/ethernitychain/stress-test/pkg/sql"
@@ -18,6 +20,7 @@ func FundETH(ctx context.Context, maxCount int, amount *big.Int) error {
 		return errors.Wrap(err, "failed to create web3 client")
 	}
 
+	masterAddr := common.HexToAddress(config.MasterWalletAddress)
 	currentCount := 0
 
 	for {
@@ -35,9 +38,25 @@ func FundETH(ctx context.Context, maxCount int, amount *big.Int) error {
 			return nil
 		}
 
-		log.Infof("funding wallet %s from native wallet %s", wallet.Address, config.MasterWalletAddress)
-		if err := web3.TransferFromNative(ctx, wallet, amount); err != nil {
+		// Get the latest nonce before each send
+		nonce, err := web3.PendingNonce(ctx, masterAddr.Hex())
+		if err != nil {
+			return errors.Wrap(err, "failed to get master wallet nonce")
+		}
+
+		log.Infof("funding wallet %s from native wallet %s (nonce %d)", wallet.Address, config.MasterWalletAddress, nonce)
+		txHash, err := web3.TransferFromNativeWithNonce(ctx, wallet, amount, nonce)
+		if err != nil {
 			return errors.Wrap(err, "failed to transfer from native wallet")
+		}
+
+		// Wait for transaction to be mined before sending the next one
+		for {
+			receipt, err := web3.GetTransactionReceipt(ctx, txHash)
+			if err == nil && receipt != nil && receipt.Status == 1 {
+				break
+			}
+			time.Sleep(1 * time.Second)
 		}
 
 		if err := repo.IncreaseReceivedNativeCount(ctx, wallet); err != nil {

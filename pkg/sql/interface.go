@@ -1,6 +1,9 @@
 package sql
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type Interface interface {
 	Init(ctx context.Context) error
@@ -25,4 +28,11 @@ type Interface interface {
 
 	// Transaction
 	InsertTransaction(ctx context.Context, transaction *Transaction) error
+	// SignedTransaction
+	InsertSignedTransaction(ctx context.Context, tx *SignedTransaction) error
+	FindSignedTransactionsByStatus(ctx context.Context, status string, limit int) ([]SignedTransaction, error)
+	UpdateSignedTransactionStatus(ctx context.Context, id uint, status string) error
+	UpdateSignedTransactionStatusBatch(ctx context.Context, ids []uint, status string) error
+	MarkSignedTransactionSent(ctx context.Context, id uint, sentAt time.Time) error
+	FindAllSignedTransactionsByStatus(ctx context.Context, status string) ([]SignedTransaction, error)
 }
